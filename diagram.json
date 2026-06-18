@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "author": "ParkSense IoT - SpotFinder",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-hc-sr04", "id": "ultrasonic", "top": -130, "left": 230, "attrs": { "distance": "150" } },
+    { "type": "wokwi-led", "id": "ledG", "top": 60, "left": 360, "attrs": { "color": "green" } },
+    { "type": "wokwi-resistor", "id": "rG", "top": 80, "left": 210, "attrs": { "value": "330" } },
+    { "type": "wokwi-led", "id": "ledR", "top": 110, "left": 360, "attrs": { "color": "red" } },
+    { "type": "wokwi-resistor", "id": "rR", "top": 130, "left": 210, "attrs": { "value": "330" } },
+    { "type": "wokwi-potentiometer", "id": "pot_mq2", "top": -100, "left": -180, "attrs": { "value": "0" } },
+    { "type": "wokwi-buzzer", "id": "buzzer", "top": 50, "left": -190, "attrs": { "volume": "0.1" } },
+    { "type": "wokwi-pushbutton", "id": "btn", "top": 230, "left": -120, "attrs": { "color": "green", "bounce": "0" } },
+    { "type": "wokwi-servo", "id": "servo", "top": 220, "left": 320, "attrs": {} },
+    { "type": "wokwi-pushbutton", "id": "ir_entry", "top": 360, "left": -120, "attrs": { "color": "blue", "bounce": "0" } },
+    { "type": "wokwi-pushbutton", "id": "ir_exit", "top": 360, "left": 120, "attrs": { "color": "red", "bounce": "0" } },
+    { "type": "wokwi-text", "id": "t1", "top": -160, "left": 230, "attrs": { "text": "HC-SR04 (occupancy)", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t2", "top": 40, "left": 420, "attrs": { "text": "LED green (available) / red (occupied)", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t3", "top": -125, "left": -190, "attrs": { "text": "MQ-2 gas (potentiometer in sim)", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t4", "top": 38, "left": -270, "attrs": { "text": "Buzzer", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t5", "top": 280, "left": -120, "attrs": { "text": "Provisioning button", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t6", "top": 300, "left": 300, "attrs": { "text": "Barrier servo SG90", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t7", "top": 412, "left": -130, "attrs": { "text": "IR entry (sim button)", "color": "#FFFFFF" } },
+    { "type": "wokwi-text", "id": "t8", "top": 412, "left": 110, "attrs": { "text": "IR exit (sim button)", "color": "#FFFFFF" } }
+  ],
+  "connections": [
+    [ "esp:5V", "ultrasonic:VCC", "red", [] ],
+    [ "esp:GND.1", "ultrasonic:GND", "black", [] ],
+    [ "esp:5", "ultrasonic:TRIG", "gold", [] ],
+    [ "esp:18", "ultrasonic:ECHO", "blue", [] ],
+
+    [ "esp:32", "rG:1", "green", [] ],
+    [ "rG:2", "ledG:A", "green", [] ],
+    [ "ledG:C", "esp:GND.2", "black", [] ],
+
+    [ "esp:33", "rR:1", "green", [] ],
+    [ "rR:2", "ledR:A", "green", [] ],
+    [ "ledR:C", "esp:GND.2", "black", [] ],
+
+    [ "esp:3V3", "pot_mq2:VCC", "red", [] ],
+    [ "esp:GND.3", "pot_mq2:GND", "black", [] ],
+    [ "esp:34", "pot_mq2:SIG", "magenta", [] ],
+
+    [ "esp:25", "buzzer:1", "orange", [] ],
+    [ "esp:GND.3", "buzzer:2", "black", [] ],
+
+    [ "esp:13", "btn:1.l", "white", [] ],
+    [ "esp:GND.3", "btn:2.l", "black", [] ],
+
+    [ "esp:5V", "servo:V+", "red", [] ],
+    [ "esp:GND.1", "servo:GND", "black", [] ],
+    [ "esp:26", "servo:PWM", "gold", [] ],
+
+    [ "esp:14", "ir_entry:1.l", "cyan", [] ],
+    [ "esp:GND.2", "ir_entry:2.l", "black", [] ],
+    [ "esp:27", "ir_exit:1.l", "purple", [] ],
+    [ "esp:GND.1", "ir_exit:2.l", "black", [] ]
+  ],
+  "dependencies": {}
+}
