@@ -1,40 +1,33 @@
 /* ============================================================================
- *  SpotFinder - Access Barrier Node  (ESP32-CAM)   |  ParkSense IoT
+ *  SpotFinder - Plate Camera Node  (ESP32-CAM)   |  ParkSense IoT
  *  ----------------------------------------------------------------------------
- *  Segundo nodo IoT (el de la barrera). Al detectar un vehiculo con el IR de
- *  entrada, CAPTURA la foto de la placa, la envia (base64) al SpotFinder Edge
- *  Gateway, y abre la barrera si el acceso es concedido.
+ *  SOLO CAMARA. Captura la placa y la envia (base64) al SpotFinder Edge Gateway
+ *  en bucle. El IR y el servo de la barrera estan en el ESP32 DevKit (diseno
+ *  Opcion A): el DevKit consulta al edge (GET /access/barrier) y abre la barrera.
  *
- *  Opcion A (centralizado en el edge):
- *     ESP32-CAM --foto base64--> EDGE /api/v1/access/plate --> BACKEND /access/entries
- *                                                              --> Plate Recognizer (ALPR)
+ *     ESP32-CAM --foto base64--> EDGE /access/plate --> BACKEND /access/entries (ALPR)
+ *     ESP32 DevKit (IR+servo) --GET /access/barrier--> abre si OPEN
  *
- *  Placa: "AI Thinker ESP32-CAM"   |   Partition: "Huge APP"   |   Puerto: COM del CH340
- *  Librerias: ESP32Servo (Library Manager). esp_camera, WiFi, HTTPClient y mbedtls
- *             vienen en el core del ESP32.
+ *  Placa: "AI Thinker ESP32-CAM"  |  Partition: "Huge APP"  |  Puerto: CH340
+ *  Librerias: esp_camera, WiFi, HTTPClient, mbedtls vienen en el core del ESP32.
  * ============================================================================ */
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include "mbedtls/base64.h"
-#include <ESP32Servo.h>
 
 // ======================= CONFIG QUE DEBES EDITAR ===========================
-const char*    WIFI_SSID = "TU_WIFI_2.4GHZ";     // el ESP32 solo ve 2.4 GHz
+const char*    WIFI_SSID = "TU_WIFI_2.4GHZ";      // solo 2.4 GHz
 const char*    WIFI_PASS = "TU_PASSWORD";
-const char*    EDGE_HOST = "192.168.1.40";        // IP de la laptop con el edge
+const char*    EDGE_HOST = "192.168.1.40";         // IP de la laptop con el edge
 const uint16_t EDGE_PORT = 5000;
 const char*    EDGE_PATH = "/api/v1/access/plate";
-const char*    DEVICE_ID = "spotfinder-node-001"; // nodo registrado en el edge
+const char*    DEVICE_ID = "spotfinder-node-001";  // nodo registrado en el edge
 const char*    API_KEY   = "test-api-key-123";
+const unsigned long SEND_EVERY_MS = 2500;          // captura + envia cada 2.5 s
 // ===========================================================================
 
-// ---- Pines libres del ESP32-CAM (la camara y la microSD ocupan el resto) ----
-#define PIN_IR_IN  13     // IR entrada (LOW = vehiculo detectado)
-#define PIN_IR_OUT 15     // IR salida
-#define PIN_SERVO  14     // barrera (PWM)
-
-// ---- Pines de la camara (modelo AI-Thinker ESP32-CAM) ----
+// ---- Pines de la camara (AI-Thinker ESP32-CAM) ----
 #define PWDN_GPIO_NUM  32
 #define RESET_GPIO_NUM -1
 #define XCLK_GPIO_NUM   0
@@ -52,11 +45,11 @@ const char*    API_KEY   = "test-api-key-123";
 #define HREF_GPIO_NUM  23
 #define PCLK_GPIO_NUM  22
 
-Servo barrier;
+unsigned long lastSend = 0;
 
 bool initCamera() {
     camera_config_t config = {};
-    config.ledc_channel = LEDC_CHANNEL_0;   // la camara usa LEDC canal/timer 0
+    config.ledc_channel = LEDC_CHANNEL_0;
     config.ledc_timer   = LEDC_TIMER_0;
     config.pin_d0 = Y2_GPIO_NUM;  config.pin_d1 = Y3_GPIO_NUM;
     config.pin_d2 = Y4_GPIO_NUM;  config.pin_d3 = Y5_GPIO_NUM;
@@ -66,24 +59,21 @@ bool initCamera() {
     config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
     config.pin_sccb_sda = SIOD_GPIO_NUM; config.pin_sccb_scl = SIOC_GPIO_NUM;
     config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
-    config.xclk_freq_hz = 20000000;
+    config.xclk_freq_hz = 10000000;          // 10 MHz: mas estable (fix del ribbon/alimentacion)
     config.pixel_format = PIXFORMAT_JPEG;
     config.grab_mode = CAMERA_GRAB_LATEST;
     config.fb_location = CAMERA_FB_IN_PSRAM;
     if (psramFound()) {
-        config.frame_size = FRAMESIZE_VGA;   // 640x480, suficiente para la placa
+        config.frame_size = FRAMESIZE_VGA;   // 640x480: buena para leer la placa
         config.jpeg_quality = 12;
         config.fb_count = 1;
     } else {
-        config.frame_size = FRAMESIZE_QVGA;  // 320x240 sin PSRAM
+        config.frame_size = FRAMESIZE_QVGA;
         config.jpeg_quality = 15;
         config.fb_count = 1;
     }
     esp_err_t err = esp_camera_init(&config);
-    if (err != ESP_OK) {
-        Serial.printf("cam: init FALLO (0x%x)\n", err);
-        return false;
-    }
+    if (err != ESP_OK) { Serial.printf("cam: init FALLO (0x%x)\n", err); return false; }
     Serial.println("cam: OK");
     return true;
 }
@@ -101,31 +91,24 @@ bool connectWifi(unsigned long timeoutMs = 20000) {
     return true;
 }
 
-void openBarrier() {
-    barrier.write(90); delay(3000); barrier.write(0);
-}
-
-// Captura la placa, la manda al edge en base64, y devuelve true si se concede acceso.
-bool captureAndSend(const char* position) {
-    if (WiFi.status() != WL_CONNECTED) { Serial.println("sin WiFi"); return false; }
+void captureAndSend() {
+    if (WiFi.status() != WL_CONNECTED) return;
 
     camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb) { Serial.println("cam: captura fallo"); return false; }
+    if (!fb) { Serial.println("cam: captura fallo"); return; }
 
-    // base64 de la imagen JPEG
     size_t b64cap = 4 * ((fb->len + 2) / 3) + 1;
     char* b64 = (char*) malloc(b64cap);
-    if (!b64) { esp_camera_fb_return(fb); Serial.println("sin memoria"); return false; }
+    if (!b64) { esp_camera_fb_return(fb); Serial.println("sin memoria"); return; }
     size_t olen = 0;
     mbedtls_base64_encode((unsigned char*)b64, b64cap, &olen, fb->buf, fb->len);
     b64[olen] = '\0';
     Serial.printf("cam: %u bytes JPEG -> %u base64\n", (unsigned)fb->len, (unsigned)olen);
     esp_camera_fb_return(fb);
 
-    // Cuerpo JSON: {device_id, image_data, camera_position}
     String body = String("{\"device_id\":\"") + DEVICE_ID +
                   "\",\"image_data\":\"" + b64 +
-                  "\",\"camera_position\":\"" + position + "\"}";
+                  "\",\"camera_position\":\"entry\"}";
     free(b64);
 
     char url[128];
@@ -135,48 +118,22 @@ bool captureAndSend(const char* position) {
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-API-Key", API_KEY);
     int code = http.POST(body);
-    String resp = http.getString();
-    http.end();
-
     Serial.printf("edge: POST /access/plate -> %d\n", code);
-    Serial.println(resp);
-    return (code == 200) && (resp.indexOf("FORWARDED") >= 0);   // acceso concedido
+    Serial.println(http.getString());
+    http.end();
 }
 
 void setup() {
     Serial.begin(115200);
     delay(300);
-    pinMode(PIN_IR_IN, INPUT_PULLUP);
-    pinMode(PIN_IR_OUT, INPUT_PULLUP);
-
-    // Servo en timers 1-3 (el 0 lo usa la camara para el XCLK -> evita conflicto)
-    ESP32PWM::allocateTimer(1);
-    ESP32PWM::allocateTimer(2);
-    ESP32PWM::allocateTimer(3);
-    barrier.setPeriodHertz(50);
-    barrier.attach(PIN_SERVO, 500, 2400);
-    barrier.write(0);
-
-    Serial.println("\nSpotFinder Access Barrier Node (ESP32-CAM)");
+    Serial.println("\nSpotFinder Plate Camera Node (ESP32-CAM) - solo camara");
     initCamera();
     connectWifi();
 }
 
 void loop() {
-    if (digitalRead(PIN_IR_IN) == LOW) {          // vehiculo en la entrada
-        Serial.println("[entrada] vehiculo -> captura placa");
-        if (captureAndSend("entry")) {
-            Serial.println("[entrada] ACCESO concedido -> abre barrera");
-            openBarrier();
-        } else {
-            Serial.println("[entrada] acceso NO concedido");
-        }
-        delay(1500);                              // anti-rebote
-    }
-
-    if (digitalRead(PIN_IR_OUT) == LOW) {         // vehiculo en la salida
-        Serial.println("[salida] vehiculo -> abre (verificacion de pago = siguiente paso)");
-        openBarrier();
-        delay(1500);
+    if (millis() - lastSend > SEND_EVERY_MS) {
+        lastSend = millis();
+        captureAndSend();
     }
 }

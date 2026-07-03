@@ -91,3 +91,22 @@ bool EdgeClient::postGas(int gasLevel, bool& outEmergency) {
     http.end();
     return ok;
 }
+
+bool EdgeClient::barrierShouldOpen() {
+    if (!isConnected()) return false;
+
+    char url[160] = {};
+    snprintf(url, sizeof(url), "http://%s:%u/api/v1/access/barrier",
+             endpoint.host, endpoint.port);
+
+    HTTPClient http;
+    http.begin(url);
+    const int code = http.GET();
+    bool open = false;
+    if (code == HTTP_CODE_OK) {
+        // The edge replies e.g. {"command":"OPEN","plate":"ABC-123"} or {"command":"IDLE",...}
+        open = http.getString().indexOf("OPEN") >= 0;
+    }
+    http.end();
+    return open;
+}

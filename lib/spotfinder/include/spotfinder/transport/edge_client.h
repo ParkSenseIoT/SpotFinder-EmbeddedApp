@@ -44,6 +44,13 @@ public:
      */
     bool postGas(int gasLevel, bool& outEmergency);
 
+    /**
+     * GET the edge's barrier command. Returns true when the edge says OPEN
+     * (a plate was just recognized by the CAM->edge->backend flow). The DevKit
+     * still gates the actual opening with its own IR sensor.
+     */
+    bool barrierShouldOpen();
+
 private:
     EdgeEndpoint endpoint;
 };

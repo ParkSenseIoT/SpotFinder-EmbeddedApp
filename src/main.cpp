@@ -71,12 +71,21 @@ int readGas() {
 }
 
 void handleBarrier() {
+    // Split design: the ESP32-CAM only sends the photo. When THIS node's IR sees a
+    // car, the DevKit asks the edge whether a plate was recognized
+    // (GET /api/v1/access/barrier) and opens the servo only if the edge says OPEN.
     if (digitalRead(PIN_IR_IN) == LOW) {           // vehicle at entry
-        Serial.println("[barrier] IR entry -> open");
-        barrier.write(90); delay(3000); barrier.write(0); delay(1000);
+        Serial.println("[barrier] IR entrada -> consulto al edge");
+        if (edge.barrierShouldOpen()) {
+            Serial.println("[barrier] edge: OPEN (placa reconocida) -> abre");
+            barrier.write(90); delay(3000); barrier.write(0);
+        } else {
+            Serial.println("[barrier] edge: sin acceso todavia");
+        }
+        delay(1000);
     }
     if (digitalRead(PIN_IR_OUT) == LOW) {          // vehicle at exit
-        Serial.println("[barrier] IR exit -> close");
+        Serial.println("[barrier] IR salida -> cierra");
         barrier.write(0); delay(500);
     }
 }
