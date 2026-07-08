@@ -1,8 +1,9 @@
 /* ============================================================================
  *  SpotFinder - Plate Camera Node  (ESP32-CAM)   |  ParkSense IoT
  *  ----------------------------------------------------------------------------
- *  SOLO CAMARA. Captura la placa y la envia (base64) al SpotFinder Edge Gateway
- *  en bucle. El IR y el servo de la barrera estan en el ESP32 DevKit (diseno
+ *  SOLO CAMARA. Captura la placa BAJO DEMANDA (la app pulsa "Verificar placa")
+ *  y la envia (base64) al SpotFinder Edge Gateway. El IR y el servo de la barrera
+ *  estan en el ESP32 DevKit (diseno
  *  Opcion A): el DevKit consulta al edge (GET /access/barrier) y abre la barrera.
  *
  *     ESP32-CAM --foto base64--> EDGE /access/plate --> BACKEND /access/entries (ALPR)
@@ -17,14 +18,20 @@
 #include "mbedtls/base64.h"
 
 // ======================= CONFIG QUE DEBES EDITAR ===========================
-const char*    WIFI_SSID = "TU_WIFI_2.4GHZ";      // solo 2.4 GHz
-const char*    WIFI_PASS = "TU_PASSWORD";
-const char*    EDGE_HOST = "192.168.1.40";         // IP de la laptop con el edge
+const char*    WIFI_SSID = "SpotFinder";          // solo 2.4 GHz
+const char*    WIFI_PASS = "spotfinder123";
+const char*    EDGE_HOST = "192.168.137.1";        // laptop hotspot (IP fija)
 const uint16_t EDGE_PORT = 5000;
 const char*    EDGE_PATH = "/api/v1/access/plate";
+const char*    CAPTURE_PATH = "/api/v1/access/capture"; // gate on-demand (la app lo enciende/apaga)
 const char*    DEVICE_ID = "spotfinder-node-001";  // nodo registrado en el edge
 const char*    API_KEY   = "test-api-key-123";
-const unsigned long SEND_EVERY_MS = 2500;          // captura + envia cada 2.5 s
+// Captura BAJO DEMANDA: la CAM ya NO dispara sola. Pregunta al gate cada
+// POLL_EVERY_MS y solo si la app activo "Verificar placa" toma foto, respetando
+// SHOT_GAP_MS entre disparos (evita el 429 del plan gratis y ahorra cuota).
+// El edge apaga el gate solo al reconocer la placa -> en reposo = 0 llamadas ALPR.
+const unsigned long POLL_EVERY_MS = 1500;          // cada cuanto pregunta "¿capturo?"
+const unsigned long SHOT_GAP_MS   = 3000;          // minimo entre fotos mientras captura
 // ===========================================================================
 
 // ---- Pines de la camara (AI-Thinker ESP32-CAM) ----
@@ -45,7 +52,8 @@ const unsigned long SEND_EVERY_MS = 2500;          // captura + envia cada 2.5 s
 #define HREF_GPIO_NUM  23
 #define PCLK_GPIO_NUM  22
 
-unsigned long lastSend = 0;
+unsigned long lastPoll = 0;   // ultima vez que preguntamos al gate
+unsigned long lastShot = 0;   // ultima foto enviada
 
 bool initCamera() {
     camera_config_t config = {};
@@ -64,16 +72,26 @@ bool initCamera() {
     config.grab_mode = CAMERA_GRAB_LATEST;
     config.fb_location = CAMERA_FB_IN_PSRAM;
     if (psramFound()) {
-        config.frame_size = FRAMESIZE_VGA;   // 640x480: buena para leer la placa
-        config.jpeg_quality = 12;
+        config.frame_size = FRAMESIZE_SVGA;  // 800x600: mas nitida para leer la placa
+        config.jpeg_quality = 10;            // menor numero = mejor calidad (menos desenfoque)
         config.fb_count = 1;
     } else {
-        config.frame_size = FRAMESIZE_QVGA;
-        config.jpeg_quality = 15;
+        config.frame_size = FRAMESIZE_VGA;
+        config.jpeg_quality = 12;
         config.fb_count = 1;
     }
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) { Serial.printf("cam: init FALLO (0x%x)\n", err); return false; }
+
+    // Ajustes del sensor: corrige el espejo (texto al reves) y mejora el contraste
+    // del OV3660 para que la placa salga mas legible.
+    sensor_t* s = esp_camera_sensor_get();
+    if (s) {
+        s->set_hmirror(s, 1);   // corrige el espejo horizontal (texto legible)
+        s->set_vflip(s, 0);     // pon 1 si la imagen sale boca abajo
+        s->set_contrast(s, 1);
+        s->set_sharpness(s, 1);
+    }
     Serial.println("cam: OK");
     return true;
 }
@@ -93,6 +111,15 @@ bool connectWifi(unsigned long timeoutMs = 20000) {
 
 void captureAndSend() {
     if (WiFi.status() != WL_CONNECTED) return;
+
+    // Warm-up: descarta un par de frames para que el sensor ajuste exposicion/
+    // ganancia y no mandar uno viejo o sub-expuesto. (NO corrige el desenfoque
+    // del lente: para eso hay que enfocar girando el aro del OV3660.)
+    for (int i = 0; i < 2; i++) {
+        camera_fb_t* warm = esp_camera_fb_get();
+        if (warm) esp_camera_fb_return(warm);
+        delay(80);
+    }
 
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) { Serial.println("cam: captura fallo"); return; }
@@ -123,17 +150,40 @@ void captureAndSend() {
     http.end();
 }
 
+// Pregunta al edge si debe capturar. El gate lo enciende la app ("Verificar placa")
+// y el edge lo apaga solo al reconocer la placa. GET /api/v1/access/capture ->
+// {"capture": bool, "recognized": bool, "plate": ...}
+bool shouldCapture() {
+    if (WiFi.status() != WL_CONNECTED) return false;
+    char url[128];
+    snprintf(url, sizeof(url), "http://%s:%u%s", EDGE_HOST, EDGE_PORT, CAPTURE_PATH);
+    HTTPClient http;
+    http.begin(url);
+    http.addHeader("X-API-Key", API_KEY);
+    int code = http.GET();
+    bool on = false;
+    if (code == 200) {
+        String body = http.getString();
+        on = (body.indexOf("\"capture\": true") >= 0) || (body.indexOf("\"capture\":true") >= 0);
+    }
+    http.end();
+    return on;
+}
+
 void setup() {
     Serial.begin(115200);
     delay(300);
-    Serial.println("\nSpotFinder Plate Camera Node (ESP32-CAM) - solo camara");
+    Serial.println("\nSpotFinder Plate Camera Node (ESP32-CAM) - captura BAJO DEMANDA");
     initCamera();
     connectWifi();
 }
 
 void loop() {
-    if (millis() - lastSend > SEND_EVERY_MS) {
-        lastSend = millis();
+    if (millis() - lastPoll < POLL_EVERY_MS) return;
+    lastPoll = millis();
+    // Solo dispara si la app encendio el gate, y no mas rapido que SHOT_GAP_MS.
+    if (shouldCapture() && millis() - lastShot > SHOT_GAP_MS) {
+        lastShot = millis();
         captureAndSend();
     }
 }

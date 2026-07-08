@@ -32,10 +32,10 @@
 
 #if defined(SPOTFINDER_TARGET_HW)
 #define SPOTFINDER_TARGET_NAME "hardware"
-#define SPOTFINDER_WIFI_SSID "YOUR_WIFI_2.4GHZ"      // ESP32 is 2.4 GHz only
-#define SPOTFINDER_WIFI_PASSWORD "YOUR_PASSWORD"
+#define SPOTFINDER_WIFI_SSID "SpotFinder"             // ESP32 is 2.4 GHz only
+#define SPOTFINDER_WIFI_PASSWORD "spotfinder123"
 #define SPOTFINDER_WIFI_CHANNEL 0                     // 0 = auto
-#define SPOTFINDER_EDGE_HOST "192.168.1.40"           // laptop running the edge gateway
+#define SPOTFINDER_EDGE_HOST "192.168.137.1"          // laptop hotspot (fixed IP)
 #endif
 
 // ---- Edge gateway contract (see SpotFinder-EdgeGateway) ----

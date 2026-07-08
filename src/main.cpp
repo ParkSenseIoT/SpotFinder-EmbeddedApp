@@ -25,6 +25,12 @@ unsigned long lastReadingMs = 0;
 unsigned long lastGasMs = 0;
 bool slotOccupied = false;
 
+// ---- Barrier state (robust to noisy IR modules) ----
+bool barrierOpen = false;
+unsigned long barrierOpenedAt = 0;
+int prevIrOut = HIGH;                 // for exit falling-edge detection
+const unsigned long BARRIER_MAX_OPEN_MS = 10000;  // safety auto-close
+
 // ---- LEDs (2 discrete) ----
 void ledGreen() { digitalWrite(PIN_LED_GREEN, HIGH); digitalWrite(PIN_LED_RED, LOW); }
 void ledRed()   { digitalWrite(PIN_LED_GREEN, LOW);  digitalWrite(PIN_LED_RED, HIGH); }
@@ -71,22 +77,38 @@ int readGas() {
 }
 
 void handleBarrier() {
-    // Split design: the ESP32-CAM only sends the photo. When THIS node's IR sees a
-    // car, the DevKit asks the edge whether a plate was recognized
-    // (GET /api/v1/access/barrier) and opens the servo only if the edge says OPEN.
-    if (digitalRead(PIN_IR_IN) == LOW) {           // vehicle at entry
+    // Split design: the ESP32-CAM only sends the photo. When THIS node's ENTRY IR
+    // sees a car, the DevKit asks the edge whether a plate was recognized
+    // (GET /api/v1/access/barrier) and, only if the edge says OPEN, raises the
+    // barrier ONCE and leaves it up.
+    if (!barrierOpen && digitalRead(PIN_IR_IN) == LOW) {   // vehicle at entry
         Serial.println("[barrier] IR entrada -> consulto al edge");
         if (edge.barrierShouldOpen()) {
-            Serial.println("[barrier] edge: OPEN (placa reconocida) -> abre");
-            barrier.write(90); delay(3000); barrier.write(0);
+            Serial.println("[barrier] edge: OPEN (placa reconocida) -> ABRE");
+            barrier.write(90);
+            barrierOpen = true;
+            barrierOpenedAt = millis();
         } else {
             Serial.println("[barrier] edge: sin acceso todavia");
         }
-        delay(1000);
+        delay(300);
     }
-    if (digitalRead(PIN_IR_OUT) == LOW) {          // vehicle at exit
-        Serial.println("[barrier] IR salida -> cierra");
-        barrier.write(0); delay(500);
+
+    // EXIT: close on the exit IR FALLING EDGE (a fresh detection), not while it is
+    // held LOW -- so a mis-aimed/noisy exit sensor cannot slam the barrier shut.
+    int irOut = digitalRead(PIN_IR_OUT);
+    if (barrierOpen && irOut == LOW && prevIrOut == HIGH) {
+        Serial.println("[barrier] IR salida -> CIERRA");
+        barrier.write(0);
+        barrierOpen = false;
+    }
+    prevIrOut = irOut;
+
+    // Safety: never stay open forever (covers a stuck/absent exit IR).
+    if (barrierOpen && millis() - barrierOpenedAt > BARRIER_MAX_OPEN_MS) {
+        Serial.println("[barrier] auto-cierre (timeout)");
+        barrier.write(0);
+        barrierOpen = false;
     }
 }
 
